@@ -35,7 +35,9 @@
   "scripts": {
     "prepare": "npx tsc",
     "build": "npx tsc",
-    "test": "npx tsx watch ./test/index"
+    "test": "tsx ./test/index",
+    "test:watch": "tsx watch ./test/index",
+    "benchmark": "tsx --expose-gc ./benchmark/index"
   },
   "type": "module",
   "types": "./dist",
@@ -47,8 +49,20 @@
     }
   },
   "devDependencies": {
+    "@types/dlv": "^1.1.5",
+    "@types/flat": "^5.0.5",
+    "@types/lodash": "^4.17.25",
     "@types/node": "^20.11.17",
+    "@types/object-path": "^0.11.4",
+    "dlv": "^1.1.3",
+    "dot-prop": "^10.2.0",
+    "dset": "^3.1.4",
+    "flat": "^6.0.1",
+    "get-value": "^4.1.0",
     "inibase": "1.0.0-rc.45",
+    "lodash": "4.17.21",
+    "object-path": "^0.11.8",
+    "tsx": "^4.23.15",
     "typescript": "^5.3.3"
   }
 }

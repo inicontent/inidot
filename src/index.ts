@@ -1,8 +1,45 @@
-import { isArrayOfObjects, isNumber } from "inibase/utils";
 /**
- * Disallowed keys.
+ * True when `input` is an array whose elements are all objects (or is empty).
+ * Inlined from the inibase helper so the library ships with zero dependencies.
+ * Null-prototype elements are treated as objects instead of throwing.
  */
-const disallowed: string[] = ["__proto__", "prototype", "constructor"];
+const isArrayOfObjects = (input: any): boolean =>
+	Array.isArray(input) &&
+	(input.length === 0 ||
+		input.every(
+			(item) =>
+				item !== null && typeof item === "object" && !Array.isArray(item),
+		));
+
+/**
+ * Disallowed keys (rejects prototype-polluting paths at parse time).
+ */
+const isDisallowed = (key: string): boolean =>
+	key === "__proto__" || key === "prototype" || key === "constructor";
+
+/**
+ * Memoized path-parsing results, keyed by the raw path string.
+ *
+ * Paths are parsed at most once per unique string (same technique lodash
+ * uses). The parsed arrays are never mutated by callers, so sharing is safe.
+ * The cache is capped to keep memory bounded.
+ */
+const PATH_CACHE_LIMIT = 10_000;
+const pathCache = new Map<string, string[]>();
+
+/**
+ * True when `key` is a non-negative integer array index (`"0"`, `"5"`, ...).
+ * Replaces the heavier `parseFloat`-based numeric check used previously.
+ */
+const isIndexKey = (key: string): boolean => {
+	const code = key.charCodeAt(0);
+	if (code < 48 || code > 57) return false;
+	for (let i = 1; i < key.length; i++) {
+		const c = key.charCodeAt(i);
+		if (c < 48 || c > 57) return false;
+	}
+	return true;
+};
 
 /**
  * Converts keys of an object to dot notation recursively.
@@ -11,21 +48,41 @@ const disallowed: string[] = ["__proto__", "prototype", "constructor"];
  * @param prefix - The prefix to use for the current level of recursion (default is an empty string).
  * @returns A new object with keys converted to dot notation.
  */
-export const toDotNotation = (object: any, prefix?: string): any =>
-  Object.keys(object || {}).reduce((acc, key) => {
-    const value = object[key];
-    const outputKey = prefix ? `${prefix}.${key}` : `${key}`;
+export const toDotNotation = (object: any, prefix?: string): any => {
+	const out: Record<string, any> = {};
 
-    // NOTE: remove `&& (!Array.isArray(value) || value.length)` to exclude empty arrays from the output
-    if (
-      value &&
-      typeof value === "object" &&
-      (!Array.isArray(value) || value.length)
-    )
-      return { ...acc, ...toDotNotation(value, outputKey) };
+	const walk = (obj: any, lead: string): void => {
+		const keys = Object.keys(obj);
 
-    return { ...acc, [outputKey]: value };
-  }, {});
+		for (let i = 0; i < keys.length; i++) {
+			const key = keys[i];
+			const value = obj[key];
+			const outputKey = lead ? lead + "." + key : key;
+
+			if (
+				value &&
+				typeof value === "object" &&
+				(!Array.isArray(value) || value.length)
+			) {
+				walk(value, outputKey);
+			} else if (outputKey === "__proto__") {
+				// Computed keys in an object literal define an own property;
+				// plain assignment would hit the __proto__ setter instead.
+				Object.defineProperty(out, outputKey, {
+					value,
+					enumerable: true,
+					writable: true,
+					configurable: true,
+				});
+			} else {
+				out[outputKey] = value;
+			}
+		}
+	};
+
+	walk(object || {}, prefix || "");
+	return out;
+};
 
 /**
  * Get object property value.
@@ -35,22 +92,25 @@ export const toDotNotation = (object: any, prefix?: string): any =>
  * @param value Optional default value to return if path is not found.
  */
 export function getProperty(obj: any, path: string, value?: any): any {
-  const defaultValue: any = value !== undefined ? value : undefined;
+	const parts = getParts(path);
+	const len = parts.length;
 
-  const parts: string[] = getParts(path);
+	if (len === 0) return undefined;
 
-  if (parts.length === 0) return;
+	let cur: any = obj;
 
-  for (const key of parts) {
-    if (key === "*") continue;
+	for (let i = 0; i < len; i++) {
+		const key = parts[i];
 
-    if (Array.isArray(obj) && !isNumber(key)) obj = extractArray(obj, key);
-    else obj = obj[key];
+		if (key === "*") continue;
 
-    if (obj === undefined || obj === null) break;
-  }
+		if (Array.isArray(cur) && !isIndexKey(key)) cur = extractArray(cur, key);
+		else cur = cur[key];
 
-  return obj === undefined ? defaultValue : obj;
+		if (cur === undefined || cur === null) break;
+	}
+
+	return cur === undefined ? value : cur;
 }
 
 /**
@@ -61,35 +121,37 @@ export function getProperty(obj: any, path: string, value?: any): any {
  * @param value Value to set at path.
  */
 export function setProperty(obj: any, path: string, value: any): void {
-  const parts: string[] = getParts(path);
+	const parts = getParts(path);
 
-  if (parts.length === 0) return;
+	if (parts.length === 0) return;
 
-  const len: number = parts.length;
-
-  for (let i: number = 0; i < len; i++) {
-    const key: string = parts[i];
-
-    // last part in path
-    if (i === len - 1) {
-      (obj as any)[key] = value;
-      return;
-    }
-
-    if (key === "*" && Array.isArray(obj)) {
-      const remaining: string = parts.slice(i + 1).join(".");
-
-      // recurse to array objects
-      for (const item of obj) setProperty(item, remaining, value);
-
-      return;
-    }
-
-    if (obj[key] === undefined) obj[key] = {};
-
-    obj = obj[key];
-  }
+	setIn(obj, parts, 0, value);
 }
+
+const setIn = (target: any, parts: string[], from: number, value: any): void => {
+	let cur: any = target;
+	const len = parts.length;
+
+	for (let i = from; i < len; i++) {
+		const key = parts[i];
+
+		// last part in path
+		if (i === len - 1) {
+			cur[key] = value;
+			return;
+		}
+
+		if (key === "*" && Array.isArray(cur)) {
+			// recurse into every array item without re-parsing the remainder
+			for (let j = 0; j < cur.length; j++) setIn(cur[j], parts, i + 1, value);
+			return;
+		}
+
+		if (cur[key] === undefined) cur[key] = {};
+
+		cur = cur[key];
+	}
+};
 
 /**
  * Check if object has property value.
@@ -98,8 +160,7 @@ export function setProperty(obj: any, path: string, value: any): void {
  * @param path Dot notation string.
  */
 export function hasProperty(obj: object, path: string): boolean {
-  const value: any = getProperty(obj, path);
-  return value !== undefined;
+	return getProperty(obj, path) !== undefined;
 }
 
 /**
@@ -109,36 +170,39 @@ export function hasProperty(obj: object, path: string): boolean {
  * @param path Dot notation string.
  */
 export function deleteProperty(obj: any, path: string): void {
-  const parts: string[] = getParts(path);
+	const parts = getParts(path);
 
-  if (parts.length === 0) return;
+	if (parts.length === 0) return;
 
-  const len: number = parts.length;
-
-  for (let i: number = 0; i < len; i++) {
-    const key: string = parts[i];
-
-    if (key === "*") {
-      if (isArrayOfObjects(obj))
-        obj.forEach((_: any, index: number) => {
-          deleteProperty(obj[index], parts.slice(i + 1).join("."));
-        });
-
-      continue;
-    }
-
-    // last part in path
-    if (i === len - 1) {
-      if (obj) {
-        if (isNumber(key) && Array.isArray(obj)) obj.splice(Number(key), 1);
-        else if (typeof obj === "object") delete obj[key];
-      }
-      return;
-    }
-
-    obj = obj[key];
-  }
+	deleteIn(obj, parts, 0);
 }
+
+const deleteIn = (target: any, parts: string[], from: number): void => {
+	let cur: any = target;
+	const len = parts.length;
+
+	for (let i = from; i < len; i++) {
+		const key = parts[i];
+
+		if (key === "*") {
+			if (isArrayOfObjects(cur))
+				for (let j = 0; j < cur.length; j++) deleteIn(cur[j], parts, i + 1);
+
+			continue;
+		}
+
+		// last part in path
+		if (i === len - 1) {
+			if (cur) {
+				if (Array.isArray(cur) && isIndexKey(key)) cur.splice(Number(key), 1);
+				else if (typeof cur === "object") delete cur[key];
+			}
+			return;
+		}
+
+		cur = cur[key];
+	}
+};
 
 /**
  * Get all dot notations paths from an object.
@@ -146,8 +210,29 @@ export function deleteProperty(obj: any, path: string): void {
  * @param obj Object to get paths for.
  */
 export function paths(obj: object): string[] {
-  return _paths(obj, []);
+	const out: string[] = [];
+	collectPaths(obj as any, [], out);
+	return out;
 }
+
+const collectPaths = (obj: any, lead: string[], out: string[]): void => {
+	for (const key in obj) {
+		const value = obj[key];
+
+		if (value === undefined) continue;
+		else if (
+			typeof value === "object" &&
+			Object.prototype.toString.call(value) === "[object Object]"
+		) {
+			// recurse to child object
+			lead.push(key);
+			collectPaths(value, lead, out);
+			lead.pop();
+		} else {
+			out.push(lead.length ? lead.join(".") + "." + key : key);
+		}
+	}
+};
 
 /**
  * Split a dot notation string into parts.
@@ -161,58 +246,72 @@ export function paths(obj: object): string[] {
  * @param path Dot notation string.
  */
 function getParts(path: string): string[] {
-  const parts: string[] = path
-    .split(/(?<!\\)\./)
-    .map((segment) => segment.replace(/\\./g, "."))
-    .filter((item) => !!item);
+	const cached = pathCache.get(path);
+	if (cached !== undefined) return cached;
 
-  if (parts.some((x) => disallowed.indexOf(x) !== -1)) return [];
+	const parts = parsePath(path);
 
-  return parts;
+	if (pathCache.size >= PATH_CACHE_LIMIT) pathCache.clear();
+	pathCache.set(path, parts);
+
+	return parts;
 }
 
 /**
- * Internal recursive method to navigate assemble possible paths.
- *
- * @param obj Object to get paths for.
- * @param lead Array of leading parts for the current iteration.
+ * Single-pass path parser: uses plain `split(".")` when the path contains no
+ * escaped dots, and only falls back to the escape-aware regex on the rare
+ * paths that contain a backslash.
  */
-function _paths(obj: any, lead: string[]): string[] {
-  let output: string[] = [];
+function parsePath(path: string): string[] {
+	if (path.indexOf("\\") === -1) {
+		if (path.indexOf(".") === -1) {
+			if (path.length === 0) return [];
+			return isDisallowed(path) ? [] : [path];
+		}
 
-  for (const key in obj) {
-    if (obj[key] === undefined) continue;
-    else if (
-      typeof obj[key] === "object" &&
-      Object.prototype.toString.call(obj[key]) === "[object Object]"
-    ) {
-      // recurse to child object
-      lead.push(key);
-      output = output.concat(_paths(obj[key], lead));
+		const raw = path.split(".");
+		const out: string[] = [];
 
-      // reset path lead for next object
-      lead.pop();
-    } else {
-      const path: string = lead.length ? `${lead.join(".")}.${key}` : key;
-      output.push(path);
-    }
-  }
+		for (let i = 0; i < raw.length; i++) {
+			const seg = raw[i];
+			if (!seg) continue;
+			if (isDisallowed(seg)) return [];
+			out.push(seg);
+		}
 
-  return output;
+		return out;
+	}
+
+	const raw = path.split(/(?<!\\)\./);
+	const out: string[] = [];
+
+	for (let i = 0; i < raw.length; i++) {
+		const seg = raw[i].replace(/\\\./g, ".");
+		if (!seg) continue;
+		if (isDisallowed(seg)) return [];
+		out.push(seg);
+	}
+
+	return out;
 }
 
 const extractArray = (arr: any[], key: string): any => {
-  return arr.map((item) => {
-    if (item === undefined || item === null) return item as null | undefined;
-    else if (Array.isArray(item)) return extractArray(item, key);
-    else return item[key];
-  });
+	const out: any[] = new Array(arr.length);
+
+	for (let i = 0; i < arr.length; i++) {
+		const item = arr[i];
+		if (item === undefined || item === null) out[i] = item;
+		else if (Array.isArray(item)) out[i] = extractArray(item, key);
+		else out[i] = item[key];
+	}
+
+	return out;
 };
 
-export default class Inidots {
-  static toDotNotation = toDotNotation;
-  static getProperty = getProperty;
-  static setProperty = setProperty;
-  static deleteProperty = deleteProperty;
-  static hasProperty = hasProperty;
+export default class Inidot {
+	static toDotNotation = toDotNotation;
+	static getProperty = getProperty;
+	static setProperty = setProperty;
+	static deleteProperty = deleteProperty;
+	static hasProperty = hasProperty;
 }

@@ -4,5 +4,5 @@
 # Distribution
 dist
 
-# Test
-test
+# Test output (kept out of the repo; test sources in /test are versioned)
+/test/coverage

@@ -1,6 +1,6 @@
 {
   "name": "inidot",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": {
     "name": "Karim Amahtil",
     "email": "karim.amahtil@gmail.com"
@@ -34,7 +34,7 @@
   "license": "MIT",
   "scripts": {
     "prepare": "npx tsc",
-    "build": "npx tsc",
+    "build": "node init && npx tsc",
     "test": "tsx ./test/index",
     "test:watch": "tsx watch ./test/index",
     "benchmark": "tsx --expose-gc ./benchmark/index"
@@ -61,6 +61,7 @@
     "get-value": "^4.1.0",
     "inibase": "1.0.0-rc.45",
     "lodash": "4.17.21",
+    "node-fetch": "^3.3.2",
     "object-path": "^0.11.8",
     "tsx": "^4.23.15",
     "typescript": "^5.3.3"
